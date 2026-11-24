@@ -23,6 +23,8 @@ TTL = {
     "trending": 30 * 60,
     "state": 15 * 60,
     "schedule": 7 * 24 * 60 * 60,
+    # Game status (pre_game / in_game / complete) decides lineup locks on game day.
+    "schedule_live": 5 * 60,
 }
 
 DEFAULT_TTL = 5 * 60
@@ -58,6 +60,10 @@ class Cache:
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(value))
         tmp.replace(path)
+
+    def forget(self, key: str) -> None:
+        """Drop one cached key so the next fetch goes to the network."""
+        self._path(key).unlink(missing_ok=True)
 
     def fetch(self, key: str, kind: str, loader: Callable[[], Any]) -> Any:
         """Return the cached value for `key`, calling `loader` on a miss.

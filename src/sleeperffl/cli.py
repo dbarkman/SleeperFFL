@@ -21,6 +21,16 @@ from .notify import Notifier
 from .pool import build_pool
 from .scoring import score_line
 from .value import replacement_levels, vor
+from .weekly import (
+    WeeklyPlayer,
+    best_lineup,
+    lineup_changes,
+    projection_rows,
+    recent_drops,
+    starting_slots,
+    week_games,
+    weekly_player,
+)
 from .waivers import (
     WatcherState,
     detect_alerts,
@@ -312,78 +322,209 @@ def roster(
         console.print(table)
 
 
+def _week_context(client: SleeperClient, lg: League, week: Optional[int], fresh: bool):
+    """Shared weekly inputs: week number, games, projections, injuries, players map."""
+    target_week = week or client.state()["week"]
+    if fresh:
+        client.refresh_week(lg.season, target_week)
+    games = week_games(client.schedule(lg.season, live=True), target_week)
+    projections, injuries = projection_rows(
+        client.week_projections(lg.season, target_week),
+        lambda stats: score_line(stats, lg.scoring),
+    )
+    return target_week, games, projections, injuries, client.players()
+
+
+def _player_row(table: Table, slot: str, player: WeeklyPlayer, show_points: bool) -> None:
+    game = player.game
+    when = f"{game.date} {game.matchup}" if game else "BYE"
+    cells = [
+        slot,
+        player.name,
+        _pos(player.position),
+        when,
+        f"{player.expected:.1f}",
+    ]
+    if show_points:
+        cells.append(f"{player.points:.1f}")
+    cells.append(", ".join(player.flags))
+    table.add_row(*cells)
+
+
+def _lineup_table(title: str, show_points: bool) -> Table:
+    table = Table(title=title)
+    for name, justify in (("Slot", "center"), ("Player", "left"), ("Pos", "center"),
+                          ("Game", "left"), ("Proj", "right")):
+        table.add_column(name, justify=justify)
+    if show_points:
+        table.add_column("Pts", justify="right")
+    table.add_column("Flags", style="yellow")
+    return table
+
+
 @app.command()
 def lineup(
     week: Optional[int] = typer.Option(None, "--week", "-w"),
+    fresh: bool = typer.Option(
+        False, "--fresh", help="Refetch this week's projections and game status now"
+    ),
     league_id: Optional[str] = typer.Option(None, "--league-id"),
     season: Optional[str] = typer.Option(None, "--season"),
 ) -> None:
-    """Start/sit check for a week, using this league's scoring."""
+    """Weekly check: your lineup, byes, injuries, locks, best moves, and your opponent.
+
+    Projections are zeroed for byes and players ruled out (Out/IR/Doubtful),
+    because Sleeper's raw projection often still counts them. Players whose
+    game has kicked off are locked and never suggested as moves.
+    """
     client, lg, _ = _context(league_id, season)
     with client:
-        target_week = week or client.state()["week"]
         mine = lg.my_roster
         if not mine:
             console.print("[yellow]You have no roster in this league yet.[/]")
             return
-        pool = build_pool(client, lg.season, lg.scoring, lg.roster_positions)
-        weekly = {
-            row["player_id"]: score_line(row.get("stats"), lg.scoring)
-            for row in client.week_projections(lg.season, target_week)
-            if row.get("player_id")
-        }
-        starters = set(mine.get("starters") or [])
+        target_week, games, projections, injuries, players_map = _week_context(
+            client, lg, week, fresh
+        )
+        matchups = client.matchups(lg.league_id, target_week)
+        my_matchup = next((m for m in matchups if m.get("roster_id") == mine["roster_id"]), {})
+        opponent = next(
+            (
+                m for m in matchups
+                if my_matchup and m.get("matchup_id") == my_matchup.get("matchup_id")
+                and m.get("roster_id") != mine["roster_id"]
+            ),
+            None,
+        )
+        points = {**(my_matchup.get("players_points") or {})}
+        if opponent:
+            points.update(opponent.get("players_points") or {})
 
-        table = Table(title=f"Week {target_week} projections")
-        table.add_column("Slot", justify="center")
-        table.add_column("Player")
-        table.add_column("Pos", justify="center")
-        table.add_column("Wk proj", justify="right")
-        table.add_column("Flag", style="yellow")
+        def build(pid: str) -> WeeklyPlayer:
+            return weekly_player(pid, players_map, projections, games, points, injuries)
 
-        rows = []
-        for player_id in mine.get("players") or []:
-            player = pool.get(player_id)
-            if not player:
-                continue
-            points = weekly.get(player_id, 0.0)
-            rows.append((player, points, player_id in starters))
-        rows.sort(key=lambda r: r[1], reverse=True)
+        slots = starting_slots(lg.roster_positions)
+        # The matchup record holds that week's lineup; the roster only holds today's.
+        current = list(my_matchup.get("starters") or mine.get("starters") or [])
+        reserve = set(mine.get("reserve") or [])
+        roster_ids = my_matchup.get("players") or mine.get("players") or []
+        roster = {pid: build(pid) for pid in roster_ids if pid not in reserve}
+        started = any(g.locked for g in games.values())
 
-        for player, points, is_starter in rows:
-            flags = []
-            if player.bye_week == target_week:
-                flags.append("ON BYE")
-            if player.injury_status:
-                flags.append(player.injury_status)
-            table.add_row(
-                "[green]ST[/]" if is_starter else "[dim]BN[/]",
-                player.name,
-                _pos(player.position),
-                f"{points:.1f}",
-                ", ".join(flags),
-            )
+        table = _lineup_table(f"Week {target_week} — {lg.name}", started)
+        for slot, pid in zip(slots, current):
+            if pid in roster:
+                _player_row(table, slot, roster[pid], started)
+            else:
+                table.add_row(slot, "[red]EMPTY[/]", "", "", "0.0", *([""] if started else []), "")
+        table.add_section()
+        for pid, player in roster.items():
+            if pid not in current:
+                _player_row(table, "BN", player, started)
+        for pid in reserve:
+            _player_row(table, "IR", build(pid), started)
         console.print(table)
 
-        benched = [r for r in rows if not r[2]]
-        started = [r for r in rows if r[2]]
-        swaps = []
-        for bench_player, bench_points, _ in benched:
-            for start_player, start_points, _ in started:
-                if bench_player.position != start_player.position:
-                    continue
-                if bench_points > start_points + 1.0 or start_player.bye_week == target_week:
-                    swaps.append((bench_player, bench_points, start_player, start_points))
-                    break
-        if swaps:
-            console.print("\n[bold yellow]Suggested changes[/]")
-            for bench_player, bench_points, start_player, start_points in swaps:
+        best = best_lineup(slots, current, roster)
+        changes = lineup_changes(slots, current, best, roster)
+        mine_total = sum(roster[p].outlook for p in best if p)
+        if changes:
+            console.print("\n[bold yellow]Make these moves[/]")
+            for change in changes:
+                out = change.bench
+                why = ""
+                if out is not None:
+                    why = f" over {out.name} ({out.expected:.1f}"
+                    why += f", {', '.join(out.flags)})" if out.flags else ")"
                 console.print(
-                    f"  Start [bold]{bench_player.name}[/] ({bench_points:.1f}) "
-                    f"over {start_player.name} ({start_points:.1f})"
+                    f"  {change.slot}: start [bold]{change.start.name}[/] "
+                    f"({change.start.expected:.1f}){why}"
                 )
         else:
-            console.print("\n[green]Lineup looks optimal.[/]")
+            console.print("\n[green]Lineup is already the best available.[/]")
+        locked_dead = [
+            roster[p] for p in current
+            if p in roster and roster[p].locked and roster[p].expected == 0 and not roster[p].points
+        ]
+        for player in locked_dead:
+            console.print(f"  [red]{player.name} is locked and not playing — nothing to do.[/]")
+
+        if not opponent:
+            return
+        manager = lg.manager_for_roster(opponent["roster_id"])
+        opp_players = {
+            pid: build(pid) for pid in (opponent.get("starters") or []) if pid and pid != "0"
+        }
+        opp_total = sum(p.outlook for p in opp_players.values())
+        name = manager.label if manager else f"roster {opponent['roster_id']}"
+        otable = _lineup_table(f"Opponent — {name}", started)
+        for slot, pid in zip(slots, opponent.get("starters") or []):
+            if pid in opp_players:
+                _player_row(otable, slot, opp_players[pid], started)
+            else:
+                otable.add_row(slot, "[red]EMPTY[/]", "", "", "0.0", *([""] if started else []), "")
+        console.print(otable)
+        console.print(
+            f"Outlook after moves (final points for finished games): [bold]{mine_total:.1f}[/] vs {opp_total:.1f}"
+            "  (opponent can still change unlocked players)"
+        )
+        if started:
+            console.print(
+                f"Live score: [bold]{my_matchup.get('points') or 0:.2f}[/] "
+                f"vs {opponent.get('points') or 0:.2f}"
+            )
+
+
+@app.command()
+def freeagents(
+    week: Optional[int] = typer.Option(None, "--week", "-w"),
+    limit: int = typer.Option(5, "--limit", help="Players per position"),
+    fresh: bool = typer.Option(False, "--fresh", help="Refetch projections and game status now"),
+    league_id: Optional[str] = typer.Option(None, "--league-id"),
+    season: Optional[str] = typer.Option(None, "--season"),
+) -> None:
+    """Best free agents for one week, by position, with waiver and lock flags.
+
+    "WAIVERS" means the player was dropped inside the waiver window: adding him
+    files a claim that resolves later, not an instant pickup. "locked" means his
+    game has started, so he cannot score for you this week.
+    """
+    client, lg, _ = _context(league_id, season)
+    with client:
+        target_week, games, projections, injuries, players_map = _week_context(
+            client, lg, week, fresh
+        )
+        owned = lg.rostered_player_ids()
+        transactions = client.transactions(lg.league_id, target_week)
+        if target_week > 1:
+            transactions = transactions + client.transactions(lg.league_id, target_week - 1)
+        on_waivers = recent_drops(transactions, time.time(), lg.waiver_clear_days)
+
+        for position in ("QB", "RB", "WR", "TE", "K", "DEF"):
+            rows = [
+                weekly_player(pid, players_map, projections, games, None, injuries)
+                for pid in projections
+                if pid not in owned and (players_map.get(pid) or {}).get("position") == position
+            ]
+            rows = sorted(rows, key=lambda p: p.expected, reverse=True)[:limit]
+            if not rows:
+                continue
+            table = Table(title=f"Week {target_week} free agents — {position}")
+            for name, justify in (("Player", "left"), ("Game", "left"), ("Proj", "right")):
+                table.add_column(name, justify=justify)
+            table.add_column("Flags", style="yellow")
+            for player in rows:
+                flags = player.flags
+                if player.player_id in on_waivers:
+                    flags = ["WAIVERS"] + flags
+                game = player.game
+                table.add_row(
+                    player.name,
+                    f"{game.date} {game.matchup}" if game else "BYE",
+                    f"{player.expected:.1f}",
+                    ", ".join(flags),
+                )
+            console.print(table)
 
 
 @app.command()

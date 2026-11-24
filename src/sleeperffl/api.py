@@ -184,13 +184,22 @@ class SleeperClient:
             or [],
         )
 
-    def schedule(self, season: str, sport: str = "nfl") -> list[dict[str, Any]]:
-        """Regular-season game list. Bye weeks are derived from what is missing."""
+    def schedule(self, season: str, sport: str = "nfl", live: bool = False) -> list[dict[str, Any]]:
+        """Regular-season game list. Bye weeks are derived from what is missing.
+
+        ``live=True`` uses a short-lived cache entry, for game status (locks).
+        """
+        kind = "schedule_live" if live else "schedule"
         return self.cache.fetch(
-            f"schedule_{sport}_{season}",
-            "schedule",
+            f"{kind}_{sport}_{season}",
+            kind,
             lambda: self.get(f"{BASE_ROOT}/schedule/{sport}/regular/{season}") or [],
         )
+
+    def refresh_week(self, season: str, week: int, sport: str = "nfl") -> None:
+        """Forget this week's projections and live game status (never ``/players``)."""
+        self.cache.forget(f"proj_week_{sport}_{season}_{week}")
+        self.cache.forget(f"schedule_live_{sport}_{season}")
 
     def week_stats(self, season: str, week: int, sport: str = "nfl") -> list[dict[str, Any]]:
         params = [("season_type", "regular")]

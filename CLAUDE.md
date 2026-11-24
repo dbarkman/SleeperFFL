@@ -27,6 +27,7 @@ rather than raw projected points.
 | `value.py` | Replacement level, VOR, ADP survival curve, roster need |
 | `draft.py` | Snake math, live draft state, recommendations |
 | `waivers.py` | Free-agent derivation, alert detection, watcher state |
+| `weekly.py` | Weekly games and locks, best legal lineup, lineup moves, waiver-window drops |
 | `notify.py` | ntfy push |
 | `cli.py` | Typer CLI, rich output |
 
@@ -47,6 +48,38 @@ rather than raw projected points.
 * **Never cache `draft_picks`.** It is the live feed during a draft.
 * **Sleeper asks for at most one `/players` call per day.** It is ~5MB. The
   cache TTL enforces this; do not bypass it.
+
+## Weekly check (taking over for a week)
+
+David is not a football person. He wants a decisive call — exact swaps, not
+options — and usually sends a Sleeper screenshot asking "team ready?".
+
+1. `uv run sleeperffl lineup --fresh` — his lineup with each game, byes,
+   injuries and locks, the moves to make, and the opponent's lineup. Add
+   `--week N` for another week. A finished week shows final points.
+2. `uv run sleeperffl freeagents --fresh` — best pickups for the week. A player
+   flagged WAIVERS was dropped inside the 2-day window, so adding him files a
+   claim that resolves later. Never call that an instant pickup; a claim that
+   resolves after his game has started is worthless for this week.
+3. Compare the screenshot to the tool. Tell him each move as
+   "start X over Y", the projected score against the opponent, and which
+   questionable starters to recheck before kickoff.
+
+Things that matter on game day:
+
+* **Players lock at their own kickoff.** A locked player cannot move in or out,
+  even if he gets hurt in the game. Thursday, Friday, and overseas morning games
+  lock early.
+* **Injury status in the weekly projection rows is fresher** than the players
+  map (cached a day). The lineup command already prefers it.
+* **Sleeper's raw projection still counts players ruled out.** The tool zeroes
+  Out, IR, and Doubtful. Questionable players keep their projection; recheck
+  them before kickoff.
+* **The opponent can still change unlocked players.** Re-run before quoting their
+  lineup, and treat their projection as a floor until their players lock.
+* `--fresh` refetches only this week's projections and game status. Never
+  delete the cache directory to get fresh data — that also refetches the 5MB
+  `/players` map.
 
 ## Ranking model
 

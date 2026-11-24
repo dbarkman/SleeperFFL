@@ -22,8 +22,9 @@ uv run sleeperffl --help
 | `sleeperffl board` | Best-available board ranked by value over replacement |
 | `sleeperffl draft` | Live draft board with pick recommendations |
 | `sleeperffl roster` | Your roster with season projections |
-| `sleeperffl lineup` | Start/sit check for a week |
-| `sleeperffl waivers` | Best free agents available in your league now |
+| `sleeperffl lineup` | Weekly check: lineup, byes, injuries, locks, best moves, opponent, live score |
+| `sleeperffl freeagents` | Best free agents for one week by position, with waiver and lock flags |
+| `sleeperffl waivers` | Best free agents available in your league now, by season value |
 | `sleeperffl watch` | One waiver-watcher pass, pushes to ntfy |
 
 ## Draft day
