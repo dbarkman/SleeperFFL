@@ -121,3 +121,7 @@ Two of the most useful endpoints are undocumented and can change without notice:
 The documented API alone has no projections at all, so without these the tool
 would be a scoreboard reader. Everything that touches them degrades rather than
 crashes if they go away.
+
+## License
+
+[MIT](LICENSE).
